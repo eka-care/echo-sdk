@@ -9,6 +9,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
+from pydantic import ValidationError
+
 from echo.models.user_conversation import ConversationContext, ToolCall, ToolResult
 from echo.tools.core import BaseTool
 from echo.tools.core.schemas import (
@@ -176,12 +178,21 @@ class BaseLLM(ABC):
             )
 
         except Exception as e:
+            # tool_context and a ValidationError's input values hold user content
+            # (a scribe run's transcript, the tool's arguments): log only their shape
+            if isinstance(e, ValidationError):
+                detail: Any = [
+                    (err["loc"], err["type"])
+                    for err in e.errors(include_input=False, include_url=False)
+                ]
+            else:
+                detail = f"{type(e).__name__}: {e}"
             logger.error(
-                "Error running tool '%s' :: context : %s :: error : %s",
+                "Error running tool '%s' :: context_keys : %s :: error : %s",
                 tool_call.tool_name,
-                tool_context,
-                e,
-                exc_info=True,
+                sorted(str(k) for k in tool_context) if isinstance(tool_context, dict) else type(tool_context).__name__,
+                detail,
+                exc_info=not isinstance(e, ValidationError),
             )
             return ToolResult(
                 tool_id=tool_call.tool_id, result=f"Error running tool: {e}"
