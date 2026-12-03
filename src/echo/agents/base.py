@@ -21,6 +21,15 @@ from .schemas import AgentResult
 
 logger = logging.getLogger(__name__)
 
+
+def _context_shape(context: Optional["ConversationContext"]) -> str:
+    """Message count and system_context key names only: the values hold user
+    content (a scribe run's tool_context carries the whole transcript)."""
+    if context is None:
+        return "no context"
+    keys = sorted(str(k) for k in (context.system_context or {}))
+    return f"messages={len(context.messages)} system_context_keys={keys}"
+
 # Reserved tool names for the LLM-driven activation surface (PR2).
 # Skill tools cannot use these names when skill_activation == "llm".
 _RESERVED_META_TOOL_NAMES = ("load_skill", "unload_skill")
@@ -453,9 +462,12 @@ class BaseAgent(ABC):
             )
 
         except Exception as e:
-            context_info = str(context.system_context) if context else ""
             logger.error(
-                f"Agent {self.name} failed during run: {e}, with context: {context_info}",
+                "Agent %s failed during run: %s: %s (%s)",
+                self.name,
+                type(e).__name__,
+                e,
+                _context_shape(context),
                 exc_info=True,
             )
             return AgentResult(
@@ -521,9 +533,12 @@ class BaseAgent(ABC):
                 await self._end_turn_skills(last_done.context or context)
                 yield last_done
         except Exception as e:
-            context_info = str(context.system_context) if context else ""
             logger.error(
-                f"Agent {self.name} failed during stream: {e}, with context: {context_info}",
+                "Agent %s failed during stream: %s: %s (%s)",
+                self.name,
+                type(e).__name__,
+                e,
+                _context_shape(context),
                 exc_info=True,
             )
             yield StreamEvent(type=StreamEventType.ERROR, error=str(e))
