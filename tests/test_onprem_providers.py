@@ -51,6 +51,16 @@ def test_openai_compatible_llm(monkeypatch):
     assert llm._supports_reasoning_effort() is False
 
 
+def test_openai_compatible_extra_body():
+    from echo.llm import LLMConfig, get_llm
+
+    extra = {"chat_template_kwargs": {"enable_thinking": True}, "response_format": {"type": "json_object"}}
+    llm = get_llm(LLMConfig(provider="openai_compatible", model="gemma", base_url="http://x/v1", extra_body=extra))
+    assert llm._build_request_kwargs([], None, None, {})["extra_body"] == extra
+    plain = get_llm(LLMConfig(provider="openai_compatible", model="gemma", base_url="http://x/v1"))
+    assert "extra_body" not in plain._build_request_kwargs([], None, None, {})
+
+
 def test_file_prompt_provider_langfuse_semantics(tmp_path):
     (tmp_path / "my_agent.md").write_text(
         'You are {{role_name}}. Output JSON like {"a": 1, "b": {{count}}}.'
