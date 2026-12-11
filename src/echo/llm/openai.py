@@ -169,6 +169,8 @@ class OpenAILLM(BaseLLM):
 
         if openai_tools:
             request_kwargs["tools"] = openai_tools
+        if self.config.extra_body:
+            request_kwargs["extra_body"] = self.config.extra_body
         return request_kwargs
 
     def _uses_responses_api(self, openai_tools: Optional[List[dict]]) -> bool:

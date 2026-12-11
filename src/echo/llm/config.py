@@ -6,7 +6,7 @@ Pydantic models for LLM provider configuration.
 
 import os
 from enum import Enum
-from typing import Any, Literal, Optional, Set
+from typing import Any, Dict, Literal, Optional, Set
 
 from pydantic import BaseModel, model_validator
 
@@ -108,6 +108,10 @@ class LLMConfig(BaseModel):
     # single-call run would pay the write with nothing reading it back.
     cache_ttl: Optional[Literal["5m", "1h"]] = None
     cache_messages: bool = False
+
+    # Extra request body fields sent as is (OpenAI wire format only), e.g.
+    # vLLM's chat_template_kwargs or response_format for an open model.
+    extra_body: Optional[Dict[str, Any]] = None
 
     def to_crewai_llm(self) -> Any:
         """Convert to CrewAI LLM instance."""
