@@ -53,6 +53,12 @@ class BaseLLM(ABC):
         self.max_tokens = config.max_tokens
         self.max_iterations = config.max_iterations
 
+    @property
+    def caches_messages(self) -> bool:
+        """Whether this provider caches the conversation and so accepts a
+        ``message_suffix``: volatile text sent after that cache breakpoint."""
+        return False
+
     @abstractmethod
     async def invoke(
         self,

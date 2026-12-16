@@ -52,11 +52,54 @@ class AnthropicLLM(BaseLLM):
             self._client = anthropic.AsyncAnthropic(api_key=self.config.api_key)
         return self._client
 
-    def _cache_control(self) -> dict:
-        """The cache_control marker, honouring the configured TTL."""
-        if self.config.cache_ttl:
-            return {"type": "ephemeral", "ttl": self.config.cache_ttl}
+    def _cache_control(self, ttl: Optional[str] = None) -> dict:
+        """The cache_control marker for ``ttl``, defaulting to the configured TTL."""
+        ttl = ttl or self.config.cache_ttl
+        if ttl:
+            return {"type": "ephemeral", "ttl": ttl}
         return {"type": "ephemeral"}
+
+    @property
+    def caches_messages(self) -> bool:
+        return self.config.cache_messages
+
+    @staticmethod
+    def _place_message_suffix(
+        messages: List[dict],
+        system_suffix: Optional[str],
+        message_suffix: Optional[str],
+    ) -> Optional[str]:
+        """
+        Append ``message_suffix`` to the latest user message, after its cache
+        breakpoint, and return the system suffix to send.
+
+        Text placed there is read by the model but is outside every cached
+        prefix, so it can change per call (e.g. the current time) without
+        costing the next turn its cache hit. It is added to the request only,
+        never to the stored conversation. If the tail is not a user message
+        with block content, it falls back to the system suffix.
+        """
+        if not message_suffix:
+            return system_suffix
+        last = messages[-1] if messages else {}
+        if last.get("role") == "user" and isinstance(last.get("content"), list):
+            last["content"].append({"type": "text", "text": message_suffix})
+            return system_suffix
+        return "\n\n".join(filter(None, [system_suffix, message_suffix]))
+
+    @staticmethod
+    def _usage_metrics(u) -> LLMUsageMetrics:
+        """Map Anthropic usage (cache writes split by TTL) to LLMUsageMetrics."""
+        by_ttl = getattr(u, "cache_creation", None)
+        return LLMUsageMetrics(
+            in_t=getattr(u, "input_tokens", 0) or 0,
+            op_t=getattr(u, "output_tokens", 0) or 0,
+            latency_ms=0,  # Anthropic doesn't provide this directly
+            cache_write_t=getattr(u, "cache_creation_input_tokens", 0) or 0,
+            cache_write_5m_t=getattr(by_ttl, "ephemeral_5m_input_tokens", 0) or 0,
+            cache_write_1h_t=getattr(by_ttl, "ephemeral_1h_input_tokens", 0) or 0,
+            cache_read_t=getattr(u, "cache_read_input_tokens", 0) or 0,
+        )
 
     def _cached_system(
         self, system_prompt: str, system_suffix: Optional[str] = None
@@ -107,7 +150,9 @@ class AnthropicLLM(BaseLLM):
             return
         content = messages[-1].get("content")
         if isinstance(content, list) and content and isinstance(content[-1], dict):
-            content[-1]["cache_control"] = self._cache_control()
+            content[-1]["cache_control"] = self._cache_control(
+                self.config.cache_messages_ttl
+            )
 
     def _thinking_request_kwargs(self) -> dict:
         """
@@ -242,17 +287,7 @@ class AnthropicLLM(BaseLLM):
             role=MessageRole.ASSISTANT,
             content=content_items,
             msg_id=msg_id,
-            usage=LLMUsageMetrics(
-                in_t=response.usage.input_tokens,
-                op_t=response.usage.output_tokens,
-                latency_ms=0,  # Anthropic doesn't provide this directly
-                cache_write_t=getattr(
-                    response.usage, "cache_creation_input_tokens", 0
-                )
-                or 0,
-                cache_read_t=getattr(response.usage, "cache_read_input_tokens", 0)
-                or 0,
-            ),
+            usage=self._usage_metrics(response.usage),
         )
 
     async def invoke(
@@ -262,6 +297,7 @@ class AnthropicLLM(BaseLLM):
         system_prompt: Optional[str] = None,
         system_suffix: Optional[str] = None,
         out_msg_id: Optional[str] = None,
+        message_suffix: Optional[str] = None,
         **kwargs: Any,
     ) -> Tuple[LLMResponse, ConversationContext]:
         """
@@ -285,6 +321,9 @@ class AnthropicLLM(BaseLLM):
         messages = context.to_anthropic_messages()
         if self.config.cache_messages:
             self._mark_message_tail(messages)
+        system_suffix = self._place_message_suffix(
+            messages, system_suffix, message_suffix
+        )
 
         # Build the base request kwargs (model-specific: sampling params and the
         # thinking form differ by Claude generation)
@@ -398,6 +437,7 @@ class AnthropicLLM(BaseLLM):
         system_prompt: Optional[str] = None,
         system_suffix: Optional[str] = None,
         out_msg_id: Optional[str] = None,
+        message_suffix: Optional[str] = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """
@@ -428,6 +468,9 @@ class AnthropicLLM(BaseLLM):
         messages = context.to_anthropic_messages()
         if self.config.cache_messages:
             self._mark_message_tail(messages)
+        system_suffix = self._place_message_suffix(
+            messages, system_suffix, message_suffix
+        )
 
         # Build the base request kwargs (model-specific: sampling params and the
         # thinking form differ by Claude generation)
@@ -464,19 +507,7 @@ class AnthropicLLM(BaseLLM):
                             # (message_delta only carries the output count).
                             u = getattr(event.message, "usage", None)
                             if u:
-                                usage_metrics = LLMUsageMetrics(
-                                    in_t=getattr(u, "input_tokens", 0) or 0,
-                                    op_t=getattr(u, "output_tokens", 0) or 0,
-                                    latency_ms=0,
-                                    cache_write_t=getattr(
-                                        u, "cache_creation_input_tokens", 0
-                                    )
-                                    or 0,
-                                    cache_read_t=getattr(
-                                        u, "cache_read_input_tokens", 0
-                                    )
-                                    or 0,
-                                )
+                                usage_metrics = self._usage_metrics(u)
                         elif event.type == "content_block_start":
                             block_id = event.index
                             block = event.content_block

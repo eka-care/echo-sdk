@@ -106,8 +106,12 @@ class LLMConfig(BaseModel):
     # message, so agentic-loop iterations and follow-up turns reread history
     # at 0.1x instead of resending it at full price. Off by default because a
     # single-call run would pay the write with nothing reading it back.
+    # cache_messages_ttl: TTL for that conversation entry alone; None reuses
+    # cache_ttl. Lets a stable system prompt live for "1h" while each turn's
+    # history is written at the cheaper "5m" rate.
     cache_ttl: Optional[Literal["5m", "1h"]] = None
     cache_messages: bool = False
+    cache_messages_ttl: Optional[Literal["5m", "1h"]] = None
 
     # Extra request body fields sent as is (OpenAI wire format only), e.g.
     # vLLM's chat_template_kwargs or response_format for an open model.
@@ -128,6 +132,13 @@ class LLMConfig(BaseModel):
             return LLM(model=self.model, temperature=self.temperature)
         else:
             raise ValueError(f"Unsupported provider for CrewAI: {self.provider}")
+
+    @model_validator(mode="after")
+    def validate_cache_ttls(self):
+        """Anthropic rejects a longer-TTL breakpoint placed after a shorter one."""
+        if self.cache_messages_ttl == "1h" and self.cache_ttl != "1h":
+            raise ValueError('cache_messages_ttl="1h" requires cache_ttl="1h"')
+        return self
 
     @model_validator(mode="after")
     def validate_model(self):
