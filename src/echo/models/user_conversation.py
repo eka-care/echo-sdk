@@ -197,6 +197,11 @@ class LLMUsageMetrics(BaseModel):
     # model's minimum cacheable size.
     cache_write_t: int = 0
     cache_read_t: int = 0
+    # cache_write_t split by entry lifetime, since the two are priced
+    # differently (5m ~1.25x, 1h ~2x). Providers that report no split leave
+    # the one they don't use at 0.
+    cache_write_5m_t: int = 0
+    cache_write_1h_t: int = 0
 
 
 # --------- MESSAGE MODEL ---------

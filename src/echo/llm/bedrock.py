@@ -151,6 +151,8 @@ class BedrockLLM(BaseLLM):
                 op_t=usage.get("outputTokens", 0),
                 latency_ms=response.get("metrics", {}).get("latencyMs", 0),
                 cache_write_t=usage.get("cacheWriteInputTokens", 0) or 0,
+                # the default cachePoint is a 5-minute entry
+                cache_write_5m_t=usage.get("cacheWriteInputTokens", 0) or 0,
                 cache_read_t=usage.get("cacheReadInputTokens", 0) or 0,
             ),
         )
@@ -482,6 +484,8 @@ class BedrockLLM(BaseLLM):
                                 op_t=usage.get("outputTokens", 0),
                                 latency_ms=metrics.get("latencyMs", 0),
                                 cache_write_t=usage.get("cacheWriteInputTokens", 0)
+                                or 0,
+                                cache_write_5m_t=usage.get("cacheWriteInputTokens", 0)
                                 or 0,
                                 cache_read_t=usage.get("cacheReadInputTokens", 0) or 0,
                             )

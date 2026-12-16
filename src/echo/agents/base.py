@@ -335,12 +335,10 @@ class BaseAgent(ABC):
         system_prompt = "\n\n".join(system_prompt_parts)
         return system_prompt
 
-    def _system_suffix(self) -> str:
-        """Volatile system suffix: prompt context plus a fresh current-time line.
+    def _current_time_line(self) -> str:
+        """A fresh "Current time" line, to the minute, in the prompt's timezone.
 
         Rendered per LLM call so long-lived agents never carry a stale clock.
-        Lands after the prompt-cache breakpoint (see ``_cached_system``), so
-        it can never invalidate the cached persona/task prefix.
         """
         try:
             tz = (
@@ -357,11 +355,34 @@ class BaseAgent(ABC):
         now = self._prompt_datetime_utc or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
-        line = (
+        return (
             f"Current time: {now.astimezone(tz).isoformat(timespec='minutes')}"
             f" ({tz.key})"
         )
+
+    def _system_suffix(self) -> str:
+        """Volatile system suffix: prompt context plus the current-time line.
+
+        Lands after the prompt-cache breakpoint (see ``_cached_system``), so
+        it can never invalidate the cached persona/task prefix.
+        """
+        line = self._current_time_line()
         return f"{self.prompt_context}\n\n{line}" if self.prompt_context else line
+
+    def _suffix_kwargs(self) -> dict:
+        """Where the volatile context goes on this LLM call.
+
+        The system block sits ahead of the conversation, so a clock that ticks
+        every minute there would miss the cached conversation on every turn.
+        When the provider caches the conversation, the time line goes after
+        that breakpoint instead; everything else stays in the system suffix.
+        """
+        if getattr(self.llm, "caches_messages", False) is True:
+            return {
+                "system_suffix": self.prompt_context,
+                "message_suffix": self._current_time_line(),
+            }
+        return {"system_suffix": self._system_suffix()}
 
     def system_prompt_cache_id(self) -> Optional[str]:
         """ID of the prompt-cache entry this agent's requests should hit.
@@ -431,7 +452,7 @@ class BaseAgent(ABC):
                     context=context,
                     tools=self._build_active_tools(),
                     system_prompt=system_prompt,
-                    system_suffix=self._system_suffix(),
+                    **self._suffix_kwargs(),
                     out_msg_id=out_msg_id,
                 )
                 if not llm_response.pending_context_reload:
@@ -484,7 +505,7 @@ class BaseAgent(ABC):
                     context=context,
                     tools=self._build_active_tools(),
                     system_prompt=system_prompt,
-                    system_suffix=self._system_suffix(),
+                    **self._suffix_kwargs(),
                     out_msg_id=out_msg_id,
                 ):
                     if event.type == StreamEventType.DONE:
