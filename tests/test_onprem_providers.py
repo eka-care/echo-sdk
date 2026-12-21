@@ -107,3 +107,68 @@ def test_prompt_factory_file_mode(monkeypatch, tmp_path):
     reset_prompt_provider()
     assert isinstance(get_prompt_provider(), FilePromptProvider)
     reset_prompt_provider()
+
+
+def test_invalid_tool_json_goes_back_to_model():
+    """Unparseable tool arguments become an error tool result, not a run error."""
+    from types import SimpleNamespace as NS
+    from unittest.mock import AsyncMock, MagicMock
+
+    from echo.llm import LLMConfig, get_llm
+    from echo.llm.schemas import StreamEventType
+    from echo.models.user_conversation import ConversationContext, Message, MessageRole, TextMessage
+    from echo.tools import BaseTool
+
+    class NoteTool(BaseTool):
+        name = "add_note"
+        description = "Add a note."
+        input_schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+        calls = []
+
+        async def run(self, **kwargs):
+            self.calls.append(kwargs.get("text"))
+            return "ok"
+
+    class Stream:
+        def __init__(self, items):
+            self._items = items
+
+        async def __aiter__(self):
+            for item in self._items:
+                yield item
+
+        async def close(self):
+            pass
+
+    def chunk(delta):
+        return NS(choices=[NS(delta=delta, finish_reason=None)], usage=None)
+
+    bad_call = NS(index=0, id="t1", function=NS(name="add_note", arguments='{"text": "unterminated'))
+    turns = [
+        [chunk(NS(content=None, tool_calls=[bad_call]))],
+        [chunk(NS(content="done", tool_calls=None))],
+    ]
+    requests = []
+
+    async def create(**kw):
+        requests.append([dict(m) for m in kw["messages"]])
+        return Stream(turns[len(requests) - 1])
+
+    llm = get_llm(LLMConfig(provider="openai_compatible", model="qwen", base_url="http://x/v1"))
+    llm._client = MagicMock()
+    llm._client.chat.completions.create = AsyncMock(side_effect=create)
+
+    ctx = ConversationContext()
+    ctx.add_message(Message(role=MessageRole.USER, content=[TextMessage(text="hi")]))
+    tool = NoteTool()
+
+    async def run():
+        return [e async for e in llm.invoke_stream(ctx, tools=[tool])]
+
+    events = asyncio.run(run())
+
+    assert not [e for e in events if e.type == StreamEventType.ERROR]
+    assert tool.calls == []
+    assert len(requests) == 2
+    tool_msgs = [m for m in requests[1] if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1 and "not valid JSON" in tool_msgs[0]["content"]

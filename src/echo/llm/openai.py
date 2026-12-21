@@ -18,6 +18,7 @@ from echo.models.user_conversation import (
     MessageRole,
     TextMessage,
     ToolCall,
+    ToolResult,
 )
 from echo.tools.core import BaseTool
 from echo.tools.core.schemas import ControlFlow, Observability
@@ -637,11 +638,21 @@ class OpenAILLM(BaseLLM):
                 interrupt = False  # a tool changed loaded state → recompute
                 for idx in sorted(tool_calls_map.keys()):
                     tc_data = tool_calls_map[idx]
-                    parsed_args = (
-                        orjson.loads(tc_data["arguments"])
-                        if tc_data["arguments"]
-                        else {}
-                    )
+                    try:
+                        parsed_args = (
+                            orjson.loads(tc_data["arguments"])
+                            if tc_data["arguments"]
+                            else {}
+                        )
+                        bad_args = None
+                    except orjson.JSONDecodeError as e:
+                        # Hand the parse error back as the tool result so the
+                        # model can retry, instead of ending the whole run.
+                        logger.warning(
+                            "Invalid JSON arguments for tool %r: %s", tc_data["name"], e
+                        )
+                        parsed_args = {}
+                        bad_args = e
                     tool_call = ToolCall(
                         tool_id=tc_data["id"],
                         tool_name=tc_data["name"],
@@ -649,9 +660,18 @@ class OpenAILLM(BaseLLM):
                     )
                     content_items.append(tool_call)
 
-                    tool_res = await self.invoke_tool(
-                        tool_map, tool_call, context.tool_context
-                    )
+                    if bad_args is None:
+                        tool_res = await self.invoke_tool(
+                            tool_map, tool_call, context.tool_context
+                        )
+                    else:
+                        tool_res = ToolResult(
+                            tool_id=tc_data["id"],
+                            result=(
+                                f"Error: arguments were not valid JSON ({bad_args}). "
+                                "Call the tool again with valid JSON arguments."
+                            ),
+                        )
 
                     # progress message event (skip for SILENT tools)
                     if tc_data.get("visible"):
